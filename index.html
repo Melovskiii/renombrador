@@ -103,6 +103,13 @@ tr:last-child td{border-bottom:0}
 .vacio{padding:24px;text-align:center;color:var(--muted)}
 #log{white-space:pre-wrap;font-size:14px;margin-top:12px;color:var(--muted)}
 #log:empty{display:none}
+textarea{font:inherit;width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);resize:vertical}
+.solic{display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between;align-items:center;border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-top:12px}
+.solic .hint{margin-top:2px}
+.banner{background:var(--warn-bg);color:var(--warn);border-radius:9px;padding:8px 12px;margin-bottom:12px;font-size:14px}
+.quitar{border:0;background:none;color:var(--muted);cursor:pointer;font-size:15px;padding:0 6px 0 0}
+.quitar:hover{color:var(--err)}
+td .pill{white-space:normal}
 .foot{color:var(--muted);font-size:12.5px;text-align:center;margin-top:8px}
 </style>
 </head>
@@ -118,7 +125,8 @@ tr:last-child td{border-bottom:0}
 </header>
 
 <section class="card" id="paso1">
-  <h2><span class="num">1</span>Cargar PDFs</h2>
+  <h2><span class="num">1</span>Cargar guías y solicitud</h2>
+  <div class="banner" id="bannerDia" hidden></div>
   <div id="drop" class="drop" tabindex="0" role="button" aria-label="Arrastra PDFs aquí o pulsa Enter para elegirlos">
     <div class="drop-t">Arrastra aquí los PDFs</div>
     <div class="drop-s">o elígelos manualmente</div>
@@ -129,6 +137,15 @@ tr:last-child td{border-bottom:0}
     <div class="hint" id="hintCarpeta"></div>
   </div>
   <input type="file" id="inpArchivos" accept=".pdf,application/pdf" multiple hidden>
+  <div class="solic">
+    <div><b>Solicitud del día (Excel)</b><div class="hint" id="infoSol">Opcional. Sirve para verificar las guías y ver pendientes. También puedes arrastrarlo.</div></div>
+    <div class="row">
+      <button type="button" class="btn" id="btnSol">Cargar solicitud</button>
+      <button type="button" class="btn small" id="btnQuitarSol" hidden>Quitar</button>
+      <button type="button" class="btn small" id="btnVaciar" hidden>Empezar día nuevo</button>
+    </div>
+  </div>
+  <input type="file" id="inpSol" accept=".xlsx" hidden>
 
   <div class="grid-opts">
     <fieldset class="field wide">
@@ -161,6 +178,12 @@ tr:last-child td{border-bottom:0}
   <div class="progress" id="progWrap" hidden><div id="progBar"></div><span id="progTxt"></span></div>
   <div class="chips" id="resumen"></div>
   <ul class="avisos" id="avisos" aria-live="polite"></ul>
+  <details class="adv" id="boxPend" hidden>
+    <summary id="pendTit">Pendientes</summary>
+    <div class="tabla-wrap" style="margin:10px 0 12px;max-height:320px">
+      <table id="tPend"><thead><tr><th>Ítem</th><th>Hora</th><th>Contenedor</th><th>Booking</th><th>Packing</th><th>Transporte</th><th>Producto</th></tr></thead><tbody></tbody></table>
+    </div>
+  </details>
   <div class="toolbar">
     <input type="search" id="buscar" placeholder="Buscar guía, contenedor o archivo…" aria-label="Buscar">
     <select id="filtro" aria-label="Filtrar filas">
@@ -181,7 +204,20 @@ tr:last-child td{border-bottom:0}
 </section>
 
 <section class="card" id="paso3" hidden>
-  <h2><span class="num">3</span>Exportar</h2>
+  <h2><span class="num">3</span>Correo diario</h2>
+  <p class="hint" style="margin-top:0">El ZIP del correo lleva solo las guías válidas (sin anuladas), nombradas por contenedor. En el texto puedes usar {fecha}, {cantidad} y {lista}.</p>
+  <div class="field"><label for="asunto">Asunto</label><input type="text" id="asunto"></div>
+  <div class="field" style="margin-top:10px"><label for="cuerpo">Texto</label><textarea id="cuerpo" rows="6"></textarea></div>
+  <div class="row left" style="margin-top:12px">
+    <button type="button" class="btn primary" id="btnCorreoZip" disabled>Descargar guías para el correo</button>
+    <button type="button" class="btn" id="btnAsunto" disabled>Copiar asunto</button>
+    <button type="button" class="btn" id="btnCuerpo" disabled>Copiar texto</button>
+  </div>
+  <div class="hint" id="logCorreo" aria-live="polite"></div>
+</section>
+
+<section class="card" id="paso4" hidden>
+  <h2><span class="num">4</span>Exportar</h2>
   <div class="row left">
     <button type="button" class="btn primary" id="btnXlsx" disabled>Descargar Excel</button>
     <button type="button" class="btn primary" id="btnZip" disabled>Descargar PDFs renombrados (ZIP)</button>
@@ -344,6 +380,155 @@ function armarFilasExcel(lista){
 }
 // ==XLSX-FIN==
 
+// ==DIA-INICIO==
+// ---- Lectura de .xlsx sin librerías ----
+async function abrirZip(buf){
+  const u=new Uint8Array(buf), v=new DataView(buf);
+  let e=u.length-22; while(e>=0&&v.getUint32(e,true)!==0x06054b50) e--;
+  if(e<0) throw new Error('No es un archivo .xlsx válido');
+  const n=v.getUint16(e+10,true); let p=v.getUint32(e+16,true);
+  const out={}, dec=new TextDecoder();
+  for(let i=0;i<n;i++){
+    const met=v.getUint16(p+10,true), tam=v.getUint32(p+20,true), ln=v.getUint16(p+28,true), le=v.getUint16(p+30,true), lc=v.getUint16(p+32,true), off=v.getUint32(p+42,true);
+    const nom=dec.decode(u.subarray(p+46,p+46+ln));
+    const ini=off+30+v.getUint16(off+26,true)+v.getUint16(off+28,true);
+    out[nom]={met,datos:u.subarray(ini,ini+tam)};
+    p+=46+ln+le+lc;
+  }
+  return async nombre=>{
+    const x=out[nombre]; if(!x) return null;
+    if(x.met===0) return dec.decode(x.datos);
+    return await new Response(new Blob([x.datos]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+  };
+}
+async function leerHojas(buf){
+  const leer=await abrirZip(buf), xml=s=>new DOMParser().parseFromString(s,'application/xml');
+  const tags=(d,n)=>[...d.getElementsByTagNameNS('*',n)];
+  const texto=el=>tags(el,'t').filter(t=>t.parentNode.localName!=='rPh').map(t=>t.textContent).join('');
+  const ss=await leer('xl/sharedStrings.xml');
+  const comunes=ss?tags(xml(ss),'si').map(texto):[];
+  const rels={}; tags(xml(await leer('xl/_rels/workbook.xml.rels')),'Relationship').forEach(r=>rels[r.getAttribute('Id')]=r.getAttribute('Target'));
+  const hojas=[];
+  const todas=tags(xml(await leer('xl/workbook.xml')),'sheet');
+  todas.sort((a,b)=>(a.getAttribute('state')?1:0)-(b.getAttribute('state')?1:0));
+  for(const s of todas){
+    const id=s.getAttribute('r:id'); let t=rels[id]||''; t=t.startsWith('/')?t.slice(1):'xl/'+t;
+    const x=await leer(t); if(!x) continue;
+    const filas=tags(xml(x),'row').map(row=>{
+      const f=[];
+      for(const c of tags(row,'c')){
+        const col=[...(c.getAttribute('r')||'').replace(/\d+/g,'')].reduce((a,ch)=>a*26+ch.charCodeAt(0)-64,0)-1;
+        const tipo=c.getAttribute('t'), val=tags(c,'v')[0]?.textContent;
+        let r='';
+        if(tipo==='inlineStr') r=texto(c);
+        else if(val!==undefined) r=tipo==='s'?comunes[+val]:(tipo==='str'||tipo==='e'||tipo==='b'?val:+val);
+        f[col<0?f.length:col]=r;
+      }
+      return f;
+    });
+    hojas.push(filas);
+  }
+  return hojas;
+}
+
+// ---- Solicitud de contenedores ----
+const COLS={item:/^ITEM$/,cont:/^(CANTIDAD ?CONTENEDORES|CONTENEDOR(ES)?)$/,aduana:/^PRECINTO ADUANAS?$/,cable:/^PRECINTO CABLE$/,pt:/^PT$/,fecha:/^FECHA$/,cajas:/^N[°º]? ?(DE )?CAJAS$/,
+  hora:/^HORA$/,neto:/^PESO NETO$/,bruto:/^PESO BRUTO$/,packing:/^UBICACION DE CARGA$/,dam:/^(NRO|N[°º])? ?DAM$/,bkg:/^(BKG|BOOKING)$/,puerto:/^PUERTO ?2$/,transporte:/^TRANSPORTE$/};
+const norm=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toUpperCase();
+const alnum=s=>norm(s).replace(/[^A-Z0-9]/g,'');
+function fechaDeCelda(v){
+  if(typeof v==='number'&&v>30000){const d=new Date(Date.UTC(1899,11,30)+Math.floor(v)*86400000);return {d:d.getUTCDate(),m:d.getUTCMonth()+1,y:d.getUTCFullYear()};}
+  const m=/(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(String(v??''));return m?{d:+m[1],m:+m[2],y:+m[3]}:null;
+}
+function interpretarSolicitud(hojas){
+  for(const filas of hojas){
+    for(let h=0;h<Math.min(filas.length,10);h++){
+      const map={};
+      (filas[h]||[]).forEach((c,i)=>{const t=norm(c);for(const k in COLS)if(map[k]===undefined&&COLS[k].test(t))map[k]=i;});
+      if(map.cont===undefined||(map.dam===undefined&&map.aduana===undefined)) continue;
+      const out=[];
+      for(const f of filas.slice(h+1)){
+        const o={};
+        for(const k in map){const v=f[map[k]];o[k]=v===undefined||v===null?'':(typeof v==='string'?v.trim():v);}
+        o.cont=alnum(o.cont);
+        if(!o.cont&&!o.bkg&&!o.dam) continue;
+        if(typeof o.hora==='number'){const min=Math.round((o.hora%1)*1440);o.hora=String(Math.floor(min/60)).padStart(2,'0')+':'+String(min%60).padStart(2,'0');}
+        o.fecha=fechaDeCelda(o.fecha);
+        out.push(o);
+      }
+      if(out.length) return out;
+    }
+  }
+  return null;
+}
+const mismaFecha=(a,b)=>a&&b&&a.d===b.d&&a.m===b.m&&a.y===b.y;
+// Si se vuelve a cargar la solicitud del mismo día (o el archivo de precintos), no se pierden datos ya conocidos
+function combinarSolicitud(antes,nueva){
+  if(!antes) return nueva;
+  const clave=r=>r.cont||('BKG'+r.bkg+'|'+r.dam);
+  const m=new Map(antes.map(r=>[clave(r),r]));
+  return nueva.map(r=>{
+    const v=m.get(clave(r));
+    if(!v||(r.fecha&&v.fecha&&!mismaFecha(r.fecha,v.fecha))) return r;
+    const o={...r};for(const k in v)if(o[k]===''||o[k]===undefined||o[k]===null)o[k]=v[k];
+    return o;
+  });
+}
+
+// ---- Datos de la guía ----
+const num=s=>{const n=parseFloat(String(s).replace(/,/g,''));return isNaN(n)?null:n;};
+function datosGuia(txt){
+  const g1=rx=>{const m=rx.exec(txt);return m?m[1]:'';};
+  const items=[];
+  const rx=/\b\d{2}-\d{8}\s+(.+?)\s+CJ\s+([\d,]+\.\d{3})\s+[\d,]+\.\d{3}\s+[\d,]+\.\d{3}/g;
+  // las páginas repiten encabezado; los ítems solo aparecen una vez en el detalle
+  let m;while((m=rx.exec(txt)))items.push({pt:m[1].trim(),cajas:num(m[2])});
+  return {
+    dam:g1(/\b(\d{3}-\d{4}-\d{2}-\d{4,7})\b/),
+    aduana:g1(/ADUANAS?\s*:?\s*([A-Z0-9]{6,})/i),
+    cable:g1(/\bCTN\s*:?\s*(\d+)/i),
+    neto:num(g1(/PESO\s+NETO\s*:?\s*([\d,.]+)\s*KG/i)),
+    bruto:num(g1(/Peso\s+Total\s+Bruto\s+de\s+la\s+Gu[ií]a\s*\(Kg\)\s*:?\s*([\d,.]+)/i)),
+    destino:g1(/punto\s+de\s+llegada\s*:?\s*([\s\S]+?)\s*DATOS DEL DESTINATARIO/i),
+    items,cajas:items.length?items.reduce((a,i)=>a+i.cajas,0):null,
+  };
+}
+const damNorm=s=>String(s).replace(/\s/g,'').split('-').map((p,i,a)=>i===a.length-1?String(parseInt(p,10)):p).join('-');
+
+// Compara una guía contra la solicitud. Devuelve {fila, difs:[{t,n}]}
+function verificarGuia(f,sol){
+  const g=datosGuia(f.txt), difs=[], err=t=>difs.push({t,n:'err'}), warn=t=>difs.push({t,n:'warn'});
+  const porDam=g.dam?sol.filter(r=>r.dam&&damNorm(r.dam)===damNorm(g.dam)):[];
+  let r=f.cont?sol.find(x=>x.cont===f.cont):null;
+  if(!r){
+    const sinCont=porDam.find(x=>!x.cont);
+    if(sinCont){r=sinCont;warn('La solicitud aún no tiene este contenedor; emparejado por DAM');}
+    else{
+      err('Contenedor no está en la solicitud'+(porDam[0]?.cont?` (ese DAM es de ${porDam[0].cont})`:''));
+      return {fila:null,difs};
+    }
+  }
+  const sinDato=[];
+  const cmp=(nombre,enGuia,enSol,igual)=>{
+    if(enSol===''||enSol===undefined||enSol===null){sinDato.push(nombre);return;}
+    if(enGuia===''||enGuia===null){err(`No se pudo leer ${nombre} en la guía`);return;}
+    if(!igual(enGuia,enSol)) err(`${nombre}: guía ${enGuia} / solicitud ${enSol}`);
+  };
+  cmp('DAM',g.dam,r.dam,(a,b)=>damNorm(a)===damNorm(b));
+  cmp('Precinto aduana',g.aduana,r.aduana,(a,b)=>alnum(a)===alnum(b));
+  cmp('Precinto cable',g.cable,r.cable,(a,b)=>String(a).replace(/\D/g,'')===String(b).replace(/\D/g,''));
+  if(g.items.length>1||/\n/.test(String(r.pt))) warn('Varios productos: revisar el detalle a mano');
+  else cmp('Producto',g.items[0]?.pt||'',r.pt,(a,b)=>norm(a)===norm(b));
+  cmp('Cajas',g.cajas,r.cajas,(a,b)=>Math.abs(a-num(b))<0.5);
+  cmp('Peso neto',g.neto,r.neto===''?'':Math.round(num(r.neto)*100)/100,(a,b)=>Math.abs(a-b)<=1);
+  cmp('Peso bruto',g.bruto,r.bruto===''?'':Math.round(num(r.bruto)*100)/100,(a,b)=>Math.abs(a-b)<=1);
+  if(r.puerto&&g.destino&&!norm(g.destino).includes(norm(r.puerto))) err(`Puerto: la solicitud dice ${r.puerto} y la guía tiene otro destino`);
+  if(r.fecha&&f.fecha&&!mismaFecha(r.fecha,f.fecha)) warn('La fecha de la guía no es la de la solicitud');
+  if(sinDato.length) warn('Sin dato en la solicitud: '+sinDato.join(', '));
+  return {fila:r,difs};
+}
+// ==DIA-FIN==
+
 // ---- Configuración (se recuerda entre usos) ----
 const DEF={modo:'cont',marca:'ANULADA',prefijo:'',sufijo:'',auto:true,etiquetaGuia:'DOCUMENTO:',patronGuia:'[A-Z][A-Z0-9]{3}-\\d{4,8}'};
 const TXT=['marca','prefijo','sufijo','etiquetaGuia','patronGuia'];
@@ -430,7 +615,7 @@ function analizar(f){
 }
 
 // ---- Estado ----
-let dirHandle=null, filas=[], leyendo=false, repetidos=[];
+let dirHandle=null, filas=[], leyendo=false, repetidos=[], solicitud=null;
 const limpiar=s=>s.replace(/[\\/:*?"<>|]/g,'_').trim();
 const marcaTxt=()=>limpiar($('marca').value)||'ANULADA';
 
@@ -447,6 +632,12 @@ function evaluar(f){
     if(!f.guia) m==='cont'?add('Sin guía (no entrará al Excel)','warn'):add('No se encontró guía','err');
     if(f.dupGuia) add('Misma guía que otro PDF','warn');
     if(f.grupoVarios) add('Contenedor repetido: más de una guía válida','warn');
+  }
+  f.coincide=false;f.filaSol=null;
+  if(solicitud&&!f.error&&f.txt.trim().length>=5&&!f.anulada){
+    const v=verificarGuia(f,solicitud);
+    f.filaSol=v.fila; v.difs.forEach(d=>add(d.t,d.n));
+    f.coincide=!!v.fila&&!v.difs.length;
   }
   f.nivel=f.avisos.some(a=>a.n==='err')?'err':(f.avisos.length?'warn':'ok');
 }
@@ -483,7 +674,9 @@ function fila(f,i){
   ch.type='checkbox';ch.className='chk';ch.dataset.i=i;ch.checked=!!f.anulada;ch.setAttribute('aria-label','Anulada: '+f.nombre);
   c.appendChild(ch);tr.appendChild(c);
   tr.appendChild(td('idx',i+1));
-  const o=td('orig',f.nombre);o.title=f.nombre;tr.appendChild(o);
+  const o=td('orig');o.title=f.nombre;
+  const x=document.createElement('button');x.type='button';x.className='quitar';x.dataset.i=i;x.textContent='×';x.setAttribute('aria-label','Quitar '+f.nombre);
+  o.append(x,f.nombre);tr.appendChild(o);
   tr.appendChild(td('mono',fmtFecha(f.fecha)));
   tr.appendChild(td('mono',f.cont||'—'));
   tr.appendChild(td('mono',f.guia||'—'));
@@ -503,8 +696,7 @@ function fila(f,i){
   else if(f.nivel==='pend') e.appendChild(pill('Leyendo…','pend'));
   else if(f.avisos.length){ if(f.anulada) e.appendChild(pill('Anulada','err')); f.avisos.forEach(a=>e.appendChild(pill(a.t,a.n))); }
   else if(f.anulada) e.appendChild(pill('Anulada','err'));
-  else if(f.repetido) e.appendChild(pill('Válida (la más reciente)','ok'));
-  else e.appendChild(pill('OK','ok'));
+  else{ if(f.repetido) e.appendChild(pill('Válida (la más reciente)','ok')); if(f.coincide) e.appendChild(pill('Coincide con la solicitud','ok')); else if(!f.repetido) e.appendChild(pill('OK','ok')); }
   tr.appendChild(e);
   return tr;
 }
@@ -552,13 +744,14 @@ function botones(){
   const listo=filas.length>0&&!leyendo;
   ['btnXlsx','btnZip','btnBat','btnCsv'].forEach(id=>$(id).disabled=!listo);
   $('btnAplicar').disabled=!(listo&&dirHandle);
+  ['btnCorreoZip','btnAsunto','btnCuerpo'].forEach(id=>$(id).disabled=!listo);
   $('lblCopia').hidden=!dirHandle;
   $('btnAplicar').hidden=!dirHandle;
 }
 let pendiente=false;
 function refrescar(){
   if(pendiente) return; pendiente=true;
-  requestAnimationFrame(()=>{pendiente=false;evaluarTodo();pintar();resumen();avisos();botones();});
+  requestAnimationFrame(()=>{pendiente=false;evaluarTodo();pintar();resumen();avisos();botones();pintarSolicitud();programarGuardado();});
 }
 function actualizarEjemplo(){
   const m=modo(), pre=limpiar($('prefijo').value), suf=limpiar($('sufijo').value), marca=marcaTxt();
@@ -568,40 +761,52 @@ function actualizarEjemplo(){
 }
 actualizarEjemplo();
 
-// ---- Carga de archivos ----
+// ---- Carga de archivos (se van sumando) ----
+const nuevaFila=l=>({...l,txt:undefined,cont:null,ok:false,guia:null,fecha:null,manual:/anulad/i.test(l.nombre)?true:null,anulada:false,nuevo:'',avisos:[],nivel:'pend'});
+function mostrarPasos(){const hay=filas.length>0;$('paso2').hidden=!(hay||solicitud);$('paso3').hidden=!hay;$('paso4').hidden=!hay;$('btnVaciar').hidden=!(hay||solicitud);}
+const ordenar=()=>filas.sort((a,b)=>(a.guia&&b.guia)?compararGuias(a.guia,b.guia):(a.guia?-1:b.guia?1:a.nombre.localeCompare(b.nombre,'es',{numeric:true})));
 async function procesar(lista){
   if(!pdfjsLib) return;
-  lista.sort((a,b)=>a.nombre.localeCompare(b.nombre,'es',{numeric:true}));
-  filas=lista.map(l=>({...l,txt:undefined,cont:null,ok:false,guia:null,fecha:null,manual:/anulad/i.test(l.nombre)?true:null,anulada:false,nuevo:'',avisos:[],nivel:'pend'}));
+  if(leyendo){$('hintCarpeta').textContent='Espera a que termine la lectura actual.';return;}
   leyendo=true; $('log').textContent='';
-  $('paso2').hidden=false; $('paso3').hidden=false;
-  $('paso2').scrollIntoView({behavior:'smooth',block:'start'});
+  lista.sort((a,b)=>a.nombre.localeCompare(b.nombre,'es',{numeric:true}));
+  const clave=(n,s)=>n+'|'+s, ya=new Set(filas.map(f=>clave(f.nombre,f.file.size)));
+  const nuevas=[];let omitidas=0;
+  for(const l of lista){
+    if(ya.has(clave(l.nombre,l.file.size))){omitidas++;continue;}
+    ya.add(clave(l.nombre,l.file.size));
+    try{ l.file=new Blob([await l.file.arrayBuffer()],{type:'application/pdf'}); nuevas.push(nuevaFila(l)); }catch(e){omitidas++;}
+  }
+  $('hintCarpeta').textContent=omitidas?`${omitidas} archivo(s) ya estaban en la lista o no se pudieron abrir.`:'';
+  filas.push(...nuevas); mostrarPasos();
+  if(nuevas.length) $('paso2').scrollIntoView({behavior:'smooth',block:'start'});
   refrescar();
-  const total=filas.length; let hechos=0,sig=0;
-  progreso(0,total);
+  const total=nuevas.length; let hechos=0,sig=0;
+  if(total) progreso(0,total);
   const trabajador=async()=>{
     while(sig<total){
-      const f=filas[sig++];
+      const f=nuevas[sig++];
       try{ f.txt=await textoPdf(f.file); analizar(f); }
       catch(e){ f.txt=''; f.error='No se pudo leer el PDF'; }
       hechos++; progreso(hechos,total); refrescar();
     }
   };
   await Promise.all([trabajador(),trabajador(),trabajador()]);
-  filas.sort((a,b)=>(a.guia&&b.guia)?compararGuias(a.guia,b.guia):(a.guia?-1:b.guia?1:a.nombre.localeCompare(b.nombre,'es',{numeric:true})));
-  leyendo=false; $('progWrap').hidden=true; refrescar();
+  ordenar(); leyendo=false; $('progWrap').hidden=true; refrescar();
 }
 function desdeArchivos(files){
-  const l=[...files].filter(f=>/\.pdf$/i.test(f.name)).map(f=>({nombre:f.name,file:f,handle:null}));
-  if(!l.length){$('hintCarpeta').textContent='No se encontraron archivos PDF.';return;}
-  dirHandle=null; procesar(l);
+  const todos=[...files];
+  const xl=todos.find(f=>/\.xlsx$/i.test(f.name)); if(xl) cargarSolicitud(xl);
+  const l=todos.filter(f=>/\.pdf$/i.test(f.name)).map(f=>({nombre:f.name,file:f,handle:null,dir:null}));
+  if(!l.length){if(!xl)$('hintCarpeta').textContent='No se encontraron archivos PDF.';return;}
+  procesar(l);
 }
 $('btnArchivos').onclick=()=>$('inpArchivos').click();
 $('inpArchivos').onchange=e=>{desdeArchivos(e.target.files);e.target.value='';};
 $('btnCarpeta').onclick=async()=>{
   let dir; try{ dir=await window.showDirectoryPicker({mode:'readwrite'}); }catch(e){return;}
   const lista=[];
-  for await(const [n,h] of dir.entries()) if(h.kind==='file'&&/\.pdf$/i.test(n)) lista.push({nombre:n,handle:h});
+  for await(const [n,h] of dir.entries()) if(h.kind==='file'&&/\.pdf$/i.test(n)) lista.push({nombre:n,handle:h,dir});
   if(!lista.length){$('hintCarpeta').textContent='La carpeta no tiene archivos PDF.';return;}
   for(const l of lista) l.file=await l.handle.getFile();
   dirHandle=dir; procesar(lista);
@@ -631,6 +836,109 @@ $('tabla').tBodies[0].addEventListener('change',e=>{
   const c=e.target.closest('input.chk'); if(!c) return;
   filas[+c.dataset.i].manual=c.checked; refrescar();
 });
+
+// ---- Solicitud del día ----
+async function cargarSolicitud(file){
+  try{
+    const s=interpretarSolicitud(await leerHojas(await file.arrayBuffer()));
+    if(!s) throw new Error('No encontré las columnas de contenedor, DAM o precintos');
+    solicitud=combinarSolicitud(solicitud,s);
+    $('infoSol').textContent=`${file.name}: ${solicitud.length} filas cargadas.`;
+    mostrarPasos(); refrescar();
+  }catch(e){$('infoSol').textContent='No se pudo leer el Excel: '+e.message;}
+}
+$('btnSol').onclick=()=>$('inpSol').click();
+$('inpSol').onchange=e=>{if(e.target.files[0])cargarSolicitud(e.target.files[0]);e.target.value='';};
+function pintarSolicitud(){
+  $('btnQuitarSol').hidden=!solicitud;
+  $('boxPend').hidden=!solicitud;
+  if(!solicitud) return;
+  const hechas=new Set(filas.filter(f=>f.guia&&!f.anulada&&!f.dupGuia&&f.filaSol).map(f=>f.filaSol));
+  const pend=solicitud.filter(r=>!hechas.has(r));
+  $('pendTit').textContent=`Pendientes: ${pend.length} de ${solicitud.length} sin guía válida cargada`;
+  const frag=document.createDocumentFragment();
+  for(const r of pend){
+    const tr=document.createElement('tr');
+    [r.item,r.hora,r.cont||'sin asignar',r.bkg,r.packing,r.transporte,r.pt].forEach(v=>tr.appendChild(td('',String(v??''))));
+    frag.appendChild(tr);
+  }
+  $('tPend').tBodies[0].replaceChildren(frag);
+}
+$('btnQuitarSol').onclick=()=>{solicitud=null;$('infoSol').textContent='Solicitud quitada.';mostrarPasos();refrescar();};
+$('tabla').tBodies[0].addEventListener('click',e=>{
+  const b=e.target.closest('button.quitar'); if(!b||leyendo) return;
+  filas.splice(+b.dataset.i,1); mostrarPasos(); refrescar();
+});
+$('btnVaciar').onclick=()=>{
+  if(leyendo||!confirm('¿Quitar todas las guías y la solicitud cargadas?')) return;
+  filas=[];solicitud=null;dirHandle=null;$('log').textContent='';$('logCorreo').textContent='';$('infoSol').textContent='Sin solicitud cargada.';$('bannerDia').hidden=true;
+  mostrarPasos(); refrescar();
+};
+
+// ---- Correo diario ----
+const DEF_CORREO={asunto:'Guías de remisión {fecha}',cuerpo:'Buenas tardes,\n\nAdjunto las guías de remisión del {fecha} ({cantidad} contenedores):\n\n{lista}\n\nSaludos.'};
+let correo={...DEF_CORREO};
+try{correo={...correo,...JSON.parse(localStorage.getItem('renombrador_correo')||'{}')};}catch(e){}
+['asunto','cuerpo'].forEach(id=>{$(id).value=correo[id];$(id).addEventListener('input',()=>{correo[id]=$(id).value;try{localStorage.setItem('renombrador_correo',JSON.stringify(correo));}catch(e){}});});
+const validas=()=>filas.filter(f=>f.cont&&!f.anulada&&!f.dupGuia);
+function fechaPrincipal(){
+  const c={};validas().forEach(f=>{if(f.fecha){const k=fmtFecha(f.fecha);c[k]=(c[k]||0)+1;}});
+  return Object.keys(c).sort((a,b)=>c[b]-c[a])[0]||fmtFecha((n=>({d:n.getDate(),m:n.getMonth()+1,y:n.getFullYear()}))(new Date()));
+}
+function rellenar(t){
+  const v=validas();
+  return t.replaceAll('{fecha}',fechaPrincipal()).replaceAll('{cantidad}',v.length).replaceAll('{lista}',v.map(f=>f.cont).join('\n'));
+}
+async function copiar(id){
+  evaluarTodo();
+  const t=rellenar($(id).value);
+  try{await navigator.clipboard.writeText(t);}
+  catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();}
+  $('logCorreo').textContent=(id==='asunto'?'Asunto':'Texto')+' copiado.';
+}
+$('btnAsunto').onclick=()=>copiar('asunto');
+$('btnCuerpo').onclick=()=>copiar('cuerpo');
+$('btnCorreoZip').onclick=async()=>{
+  evaluarTodo();
+  const v=validas();
+  const cuenta={};v.forEach(f=>cuenta[f.cont]=(cuenta[f.cont]||0)+1);
+  const dobles=Object.keys(cuenta).filter(k=>cuenta[k]>1);
+  if(dobles.length){$('logCorreo').textContent='Hay dos guías válidas para '+dobles.join(', ')+'. Marca cuál está anulada en el paso 2.';return;}
+  if(!v.length){$('logCorreo').textContent='No hay guías válidas para enviar.';return;}
+  const malas=v.filter(f=>f.nivel==='err');
+  if(malas.length&&!confirm(`${malas.length} guía(s) tienen errores (${malas.slice(0,5).map(f=>f.cont).join(', ')}). ¿Descargar de todos modos?`)) return;
+  const entradas=[];
+  for(const f of v) entradas.push({nombre:f.cont+'.pdf',datos:new Uint8Array(await f.file.arrayBuffer())});
+  descargar(`guias_correo_${fechaPrincipal().split('/').reverse().join('-')}.zip`,crearZip(entradas,'application/zip'),'application/zip');
+  const fuera=filas.length-v.length;
+  $('logCorreo').textContent=`ZIP con ${v.length} guías válidas.`+(fuera?` Quedaron fuera ${fuera} (anuladas, repetidas o sin contenedor).`:'')+(solicitud?'':' No se verificaron contra la solicitud porque no está cargada.');
+};
+
+// ---- Guardado local: la lista sigue ahí si cierras o recargas la página ----
+function bd(){return new Promise((ok,no)=>{const r=indexedDB.open('renombrador',1);r.onupgradeneeded=()=>r.result.createObjectStore('estado');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});}
+let tGuardar=null, restaurado=false;
+function programarGuardado(){if(!restaurado)return;clearTimeout(tGuardar);tGuardar=setTimeout(guardarDia,500);}
+async function guardarDia(){
+  try{
+    const db=await bd();
+    const datos={guardado:new Date().toDateString(),solicitud,info:$('infoSol').textContent,filas:filas.filter(f=>f.txt!==undefined).map(f=>({nombre:f.nombre,file:f.file,txt:f.txt,manual:f.manual,error:f.error}))};
+    db.transaction('estado','readwrite').objectStore('estado').put(datos,'dia');
+  }catch(e){}
+}
+async function restaurarDia(){
+  try{
+    const db=await bd();
+    const d=await new Promise((ok,no)=>{const r=db.transaction('estado').objectStore('estado').get('dia');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});
+    if(d&&(d.filas.length||d.solicitud)){
+      const antes=d.filas.map(x=>{const f=nuevaFila({nombre:x.nombre,file:x.file,handle:null,dir:null});f.txt=x.txt;f.manual=x.manual;if(x.error)f.error=x.error;else analizar(f);return f;});
+      filas=antes.concat(filas); ordenar();
+      if(!solicitud){solicitud=d.solicitud;if(solicitud)$('infoSol').textContent=d.info;}
+      if(d.guardado!==new Date().toDateString()){$('bannerDia').hidden=false;$('bannerDia').textContent='Estas guías son de un día anterior. Si ya las enviaste, pulsa "Empezar día nuevo".';}
+    }
+  }catch(e){}
+  restaurado=true; mostrarPasos(); refrescar();
+}
+restaurarDia();
 
 // ---- Exportar ----
 function descargar(nombre,contenido,tipo){
@@ -678,10 +986,12 @@ $('btnAplicar').onclick=async()=>{
   const copia=$('chkCopia').checked;
   let destino=dirHandle;
   if(copia) destino=await dirHandle.getDirectoryHandle('renombrados',{create:true});
+  let omitidos=0;
   $('btnAplicar').disabled=true;
   let n=0;
   for(const f of filas){
     if(!f.nuevo) continue;
+    if(!f.handle||(!copia&&f.dir!==dirHandle)){omitidos++;continue;}
     try{
       let nombre=f.nuevo,k=2;
       while(await existe(destino,nombre)&&!(destino===dirHandle&&nombre===f.nombre)) nombre=f.nuevo.replace(/\.pdf$/i,`_${k++}.pdf`);
@@ -702,7 +1012,7 @@ $('btnAplicar').onclick=async()=>{
     }catch(e){f.errRen='Error: '+e.message;}
     refrescar();
   }
-  $('log').textContent=`Terminado: ${n} archivos ${copia?'copiados a la subcarpeta "renombrados"':'renombrados'}.`;
+  $('log').textContent=`Terminado: ${n} archivos ${copia?'copiados a la subcarpeta "renombrados"':'renombrados'}.`+(omitidos?`\n• ${omitidos} no vienen de la carpeta elegida: usa el ZIP para esos.`:'');
   botones();
 };
 $('btnBat').onclick=()=>{
