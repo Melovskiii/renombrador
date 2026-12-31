@@ -103,7 +103,6 @@ tr:last-child td{border-bottom:0}
 .vacio{padding:24px;text-align:center;color:var(--muted)}
 #log{white-space:pre-wrap;font-size:14px;margin-top:12px;color:var(--muted)}
 #log:empty{display:none}
-textarea{font:inherit;width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);resize:vertical}
 .solic{display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between;align-items:center;border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-top:12px}
 .solic .hint{margin-top:2px}
 .banner{background:var(--warn-bg);color:var(--warn);border-radius:9px;padding:8px 12px;margin-bottom:12px;font-size:14px}
@@ -204,26 +203,13 @@ td .pill{white-space:normal}
 </section>
 
 <section class="card" id="paso3" hidden>
-  <h2><span class="num">3</span>Correo diario</h2>
-  <p class="hint" style="margin-top:0">El ZIP del correo lleva solo las guías válidas (sin anuladas), nombradas por contenedor. En el texto puedes usar {fecha}, {cantidad} y {lista}.</p>
-  <div class="field"><label for="asunto">Asunto</label><input type="text" id="asunto"></div>
-  <div class="field" style="margin-top:10px"><label for="cuerpo">Texto</label><textarea id="cuerpo" rows="6"></textarea></div>
-  <div class="row left" style="margin-top:12px">
-    <button type="button" class="btn primary" id="btnCorreoZip" disabled>Descargar guías para el correo</button>
-    <button type="button" class="btn" id="btnAsunto" disabled>Copiar asunto</button>
-    <button type="button" class="btn" id="btnCuerpo" disabled>Copiar texto</button>
-  </div>
-  <div class="hint" id="logCorreo" aria-live="polite"></div>
-</section>
-
-<section class="card" id="paso4" hidden>
-  <h2><span class="num">4</span>Exportar</h2>
+  <h2><span class="num">3</span>Exportar</h2>
   <div class="row left">
     <button type="button" class="btn primary" id="btnXlsx" disabled>Descargar Excel</button>
     <button type="button" class="btn primary" id="btnZip" disabled>Descargar PDFs renombrados (ZIP)</button>
     <button type="button" class="btn" id="btnAplicar" disabled>Renombrar en la carpeta</button>
   </div>
-  <label class="check" id="lblCopia" hidden><input type="checkbox" id="chkCopia" checked><span>Al renombrar en la carpeta, guardar copias en la subcarpeta "renombrados" (no toca los originales).</span></label>
+  <label class="check" id="lblCopia" hidden><input type="checkbox" id="chkCopia" checked><span>Al renombrar en la carpeta, guardar copias en la subcarpeta "renombrados" (no toca los originales). Desmárcalo para cambiar el nombre de los mismos archivos.</span></label>
   <details class="adv">
     <summary>Más opciones</summary>
     <div class="row left" style="margin-top:10px">
@@ -744,7 +730,6 @@ function botones(){
   const listo=filas.length>0&&!leyendo;
   ['btnXlsx','btnZip','btnBat','btnCsv'].forEach(id=>$(id).disabled=!listo);
   $('btnAplicar').disabled=!(listo&&dirHandle);
-  ['btnCorreoZip','btnAsunto','btnCuerpo'].forEach(id=>$(id).disabled=!listo);
   $('lblCopia').hidden=!dirHandle;
   $('btnAplicar').hidden=!dirHandle;
 }
@@ -763,7 +748,7 @@ actualizarEjemplo();
 
 // ---- Carga de archivos (se van sumando) ----
 const nuevaFila=l=>({...l,txt:undefined,cont:null,ok:false,guia:null,fecha:null,manual:/anulad/i.test(l.nombre)?true:null,anulada:false,nuevo:'',avisos:[],nivel:'pend'});
-function mostrarPasos(){const hay=filas.length>0;$('paso2').hidden=!(hay||solicitud);$('paso3').hidden=!hay;$('paso4').hidden=!hay;$('btnVaciar').hidden=!(hay||solicitud);}
+function mostrarPasos(){const hay=filas.length>0;$('paso2').hidden=!(hay||solicitud);$('paso3').hidden=!hay;$('btnVaciar').hidden=!(hay||solicitud);}
 const ordenar=()=>filas.sort((a,b)=>(a.guia&&b.guia)?compararGuias(a.guia,b.guia):(a.guia?-1:b.guia?1:a.nombre.localeCompare(b.nombre,'es',{numeric:true})));
 async function procesar(lista){
   if(!pdfjsLib) return;
@@ -773,7 +758,11 @@ async function procesar(lista){
   const clave=(n,s)=>n+'|'+s, ya=new Set(filas.map(f=>clave(f.nombre,f.file.size)));
   const nuevas=[];let omitidas=0;
   for(const l of lista){
-    if(ya.has(clave(l.nombre,l.file.size))){omitidas++;continue;}
+    if(ya.has(clave(l.nombre,l.file.size))){
+      const e=l.handle&&filas.find(f=>f.nombre===l.nombre&&f.file.size===l.file.size);
+      if(e){e.handle=l.handle;e.dir=l.dir;e.hecho='';e.errRen='';}
+      omitidas++;continue;
+    }
     ya.add(clave(l.nombre,l.file.size));
     try{ l.file=new Blob([await l.file.arrayBuffer()],{type:'application/pdf'}); nuevas.push(nuevaFila(l)); }catch(e){omitidas++;}
   }
@@ -809,6 +798,7 @@ $('btnCarpeta').onclick=async()=>{
   for await(const [n,h] of dir.entries()) if(h.kind==='file'&&/\.pdf$/i.test(n)) lista.push({nombre:n,handle:h,dir});
   if(!lista.length){$('hintCarpeta').textContent='La carpeta no tiene archivos PDF.';return;}
   for(const l of lista) l.file=await l.handle.getFile();
+  if(leyendo){$('hintCarpeta').textContent='Espera a que termine la lectura actual.';return;}
   dirHandle=dir; procesar(lista);
 };
 const drop=$('drop');
@@ -871,47 +861,8 @@ $('tabla').tBodies[0].addEventListener('click',e=>{
 });
 $('btnVaciar').onclick=()=>{
   if(leyendo||!confirm('¿Quitar todas las guías y la solicitud cargadas?')) return;
-  filas=[];solicitud=null;dirHandle=null;$('log').textContent='';$('logCorreo').textContent='';$('infoSol').textContent='Sin solicitud cargada.';$('bannerDia').hidden=true;
+  filas=[];solicitud=null;dirHandle=null;$('log').textContent='';$('infoSol').textContent='Sin solicitud cargada.';$('bannerDia').hidden=true;
   mostrarPasos(); refrescar();
-};
-
-// ---- Correo diario ----
-const DEF_CORREO={asunto:'Guías de remisión {fecha}',cuerpo:'Buenas tardes,\n\nAdjunto las guías de remisión del {fecha} ({cantidad} contenedores):\n\n{lista}\n\nSaludos.'};
-let correo={...DEF_CORREO};
-try{correo={...correo,...JSON.parse(localStorage.getItem('renombrador_correo')||'{}')};}catch(e){}
-['asunto','cuerpo'].forEach(id=>{$(id).value=correo[id];$(id).addEventListener('input',()=>{correo[id]=$(id).value;try{localStorage.setItem('renombrador_correo',JSON.stringify(correo));}catch(e){}});});
-const validas=()=>filas.filter(f=>f.cont&&!f.anulada&&!f.dupGuia);
-function fechaPrincipal(){
-  const c={};validas().forEach(f=>{if(f.fecha){const k=fmtFecha(f.fecha);c[k]=(c[k]||0)+1;}});
-  return Object.keys(c).sort((a,b)=>c[b]-c[a])[0]||fmtFecha((n=>({d:n.getDate(),m:n.getMonth()+1,y:n.getFullYear()}))(new Date()));
-}
-function rellenar(t){
-  const v=validas();
-  return t.replaceAll('{fecha}',fechaPrincipal()).replaceAll('{cantidad}',v.length).replaceAll('{lista}',v.map(f=>f.cont).join('\n'));
-}
-async function copiar(id){
-  evaluarTodo();
-  const t=rellenar($(id).value);
-  try{await navigator.clipboard.writeText(t);}
-  catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();}
-  $('logCorreo').textContent=(id==='asunto'?'Asunto':'Texto')+' copiado.';
-}
-$('btnAsunto').onclick=()=>copiar('asunto');
-$('btnCuerpo').onclick=()=>copiar('cuerpo');
-$('btnCorreoZip').onclick=async()=>{
-  evaluarTodo();
-  const v=validas();
-  const cuenta={};v.forEach(f=>cuenta[f.cont]=(cuenta[f.cont]||0)+1);
-  const dobles=Object.keys(cuenta).filter(k=>cuenta[k]>1);
-  if(dobles.length){$('logCorreo').textContent='Hay dos guías válidas para '+dobles.join(', ')+'. Marca cuál está anulada en el paso 2.';return;}
-  if(!v.length){$('logCorreo').textContent='No hay guías válidas para enviar.';return;}
-  const malas=v.filter(f=>f.nivel==='err');
-  if(malas.length&&!confirm(`${malas.length} guía(s) tienen errores (${malas.slice(0,5).map(f=>f.cont).join(', ')}). ¿Descargar de todos modos?`)) return;
-  const entradas=[];
-  for(const f of v) entradas.push({nombre:f.cont+'.pdf',datos:new Uint8Array(await f.file.arrayBuffer())});
-  descargar(`guias_correo_${fechaPrincipal().split('/').reverse().join('-')}.zip`,crearZip(entradas,'application/zip'),'application/zip');
-  const fuera=filas.length-v.length;
-  $('logCorreo').textContent=`ZIP con ${v.length} guías válidas.`+(fuera?` Quedaron fuera ${fuera} (anuladas, repetidas o sin contenedor).`:'')+(solicitud?'':' No se verificaron contra la solicitud porque no está cargada.');
 };
 
 // ---- Guardado local: la lista sigue ahí si cierras o recargas la página ----
@@ -992,6 +943,7 @@ $('btnAplicar').onclick=async()=>{
   for(const f of filas){
     if(!f.nuevo) continue;
     if(!f.handle||(!copia&&f.dir!==dirHandle)){omitidos++;continue;}
+    if(!copia&&f.nuevo===f.nombre){f.hecho='Ya tenía ese nombre';continue;}
     try{
       let nombre=f.nuevo,k=2;
       while(await existe(destino,nombre)&&!(destino===dirHandle&&nombre===f.nombre)) nombre=f.nuevo.replace(/\.pdf$/i,`_${k++}.pdf`);
@@ -1006,7 +958,8 @@ $('btnAplicar').onclick=async()=>{
           const w=await h.createWritable();await w.write(await f.handle.getFile());await w.close();
           await dirHandle.removeEntry(f.nombre);
         }
-        f.hecho='Renombrado';
+        if(!f.handle.move) f.handle=await dirHandle.getFileHandle(nombre);
+        f.nombre=nombre; f.hecho='Renombrado';
       }
       n++;
     }catch(e){f.errRen='Error: '+e.message;}
